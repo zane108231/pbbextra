@@ -1580,16 +1580,14 @@ function fmtReplayTime(sec) {
   return h > 0 ? `${h}:${mm}:${ss}` : `${m}:${ss}`;
 }
 
-// The feed's player may be an MmsFeedPlayer wrapper (client-decrypt
-// engine) which can't do DRM — swap in a real Shaka player for replays.
-async function ensureShakaPlayer(state) {
-  if (state.player && state.player instanceof shaka.Player) {
-    return state.player;
-  }
+// Replays get their OWN fresh Shaka player — reusing the live player
+// carries over ClearKey config + live-stream tuning (lowLatencyMode,
+// stall params) that breaks VOD DRM playback. The live engine is
+// rebuilt from scratch when the user exits the replay.
+async function createReplayPlayer(state, drm) {
   if (state.player) {
     try { await state.player.unload(); } catch {}
   }
-  state.player = null;
   const player = new shaka.Player();
   await player.attach(state.video);
   player.configure({
@@ -1605,7 +1603,8 @@ async function ensureShakaPlayer(state) {
       bufferingGoal: 10,
       bufferBehind: 20,
       retryParameters: { maxAttempts: 5, baseDelay: 500, backoffFactor: 2, timeout: 10000 }
-    }
+    },
+    drm
   });
   player.addEventListener('error', (event) => {
     showPlaybackError('all', event.detail);
@@ -1614,7 +1613,6 @@ async function ensureShakaPlayer(state) {
     applyQualityToPlayer(player);
     updateQualityMenu();
   });
-  state.player = player;
   return player;
 }
 
@@ -1639,20 +1637,17 @@ async function playReplay(ep) {
       throw new Error(sess.error || `session failed (${res.status})`);
     }
 
-    const player = await ensureShakaPlayer(state);
-    await player.unload();
-
-    // clearKeys:{} wipes any leftover ClearKey config from live playback —
-    // replay content is real DRM (Widevine/FairPlay) via license proxy.
-    const drm = { servers: {}, clearKeys: {} };
+    const licenseUrl = new URL(sess.license, window.location.origin).href;
+    const drm = { servers: {} };
     if (kind === 'fp') {
-      drm.servers['com.apple.fps'] = sess.license;
+      drm.servers['com.apple.fps'] = licenseUrl;
       drm.advanced = { 'com.apple.fps.serverCertificateUri': 'https://mcnassets.akamaized.net/Test/fairplay.cer' };
     } else {
-      drm.servers['com.widevine.alpha'] = sess.license;
+      drm.servers['com.widevine.alpha'] = licenseUrl;
     }
-    player.configure({ drm });
+    const player = await createReplayPlayer(state, drm);
     player.__replay = true;
+    state.player = player;
 
     state.replay = ep;
     state.active = true;
@@ -1693,15 +1688,13 @@ async function exitReplay(reloadLive = true) {
   }
   updateReplayUI(false);
   if (reloadLive) {
+    if (state) {
+      // Tear down the replay player entirely — loadFeed rebuilds the
+      // correct engine (clearkey / proxy / mms) from scratch.
+      try { await state.player?.unload?.(); } catch {}
+      state.player = null;
+    }
     if (state && state.lastLoad) {
-      // Drop the replay DRM config, then rebuild whatever engine the
-      // current live mode uses (clearkey / proxy / mms).
-      if (state.mms) {
-        try { await state.player?.unload?.(); } catch {}
-        state.player = null;
-      } else if (state.player && state.player.configure) {
-        try { state.player.configure({ drm: { servers: {}, clearKeys: {} } }); } catch {}
-      }
       loadFeed('all', state.lastLoad.manifestUrl, state.lastLoad.drm, true).catch(() => {});
     } else {
       loadAllFeeds().catch(() => {});
