@@ -886,6 +886,13 @@ function showPlaybackError(feedId, error) {
   const status = state.tile.querySelector('.tile-state');
   const detail = error?.message || error?.code || 'Playback error';
 
+  // Replay mode manages its own errors — never auto-reload the live feed
+  // underneath an on-demand replay.
+  if (state.replay) {
+    showMessage(`Replay playback error: ${detail}`);
+    return;
+  }
+
   // Recoverable Shaka errors (single-segment 404s etc.) shouldn't nuke the feed
   if (error && typeof error.severity === 'number' && error.severity < 2) {
     console.warn(`[${feedId}] recoverable playback error:`, detail);
@@ -1035,7 +1042,9 @@ function applyQualityToPlayer(player) {
         bandwidthUpgradeTarget: 0.9,        // upgrade eagerly toward top variant
         bandwidthDowngradeTarget: 0.5,      // downgrade only under real pressure
         switchInterval: 2,
-        restrictions: { minHeight: autoQualityFloor(), maxHeight: Infinity }
+        // Replays are VOD — no resolution floor, the title may only have
+        // lower renditions and a floor would filter out every variant.
+        restrictions: { minHeight: player.__replay ? 0 : autoQualityFloor(), maxHeight: Infinity }
       }
     });
     return;
@@ -1223,6 +1232,12 @@ setInterval(() => {
 
   feedState.forEach((state, id) => {
     if (!state.active || !state.video) return;
+
+    // Replays are VOD — paused/ended is normal, never force-play or reload.
+    if (state.replay) {
+      state.lastCt = state.video.currentTime;
+      return;
+    }
 
     const shouldPlay = !state.userPaused &&
       (!singleView || id === selectedFeedId || isTvDevice());
@@ -1534,4 +1549,228 @@ function completeLoader() {
 
 function showMessage(message) {
   if (appMessage) appMessage.textContent = message;
+}
+
+/* ========================================================
+   ON-DEMAND REPLAY — iWantTFC DRM replays played through the
+   main player + floating controls. A seek bar and a
+   "BACK TO LIVE" button appear in the pill while a replay
+   is loaded; exiting reloads the live feed.
+   ======================================================== */
+const replayDom = {
+  backLive: document.querySelector('#btn-back-live'),
+  seekRow: document.querySelector('#pill-seek-row'),
+  seekSlider: document.querySelector('#pill-seek-slider'),
+  seekCur: document.querySelector('#seek-time-cur'),
+  seekDur: document.querySelector('#seek-time-dur'),
+  liveTagText: document.querySelector('.live-tag-text'),
+  liveBadge: document.querySelector('#pill-live-badge'),
+  feedBadge: document.querySelector('[data-feed-badge="all"]'),
+  windowTitle: document.querySelector('#window-title-text'),
+};
+
+function fmtReplayTime(sec) {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  sec = Math.floor(sec);
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  const mm = String(m).padStart(2, '0');
+  const ss = String(s).padStart(2, '0');
+  return h > 0 ? `${h}:${mm}:${ss}` : `${m}:${ss}`;
+}
+
+// The feed's player may be an MmsFeedPlayer wrapper (client-decrypt
+// engine) which can't do DRM — swap in a real Shaka player for replays.
+async function ensureShakaPlayer(state) {
+  if (state.player && state.player instanceof shaka.Player) {
+    return state.player;
+  }
+  if (state.player) {
+    try { await state.player.unload(); } catch {}
+  }
+  state.player = null;
+  const player = new shaka.Player();
+  await player.attach(state.video);
+  player.configure({
+    abr: {
+      enabled: (currentQuality === 'auto'),
+      defaultBandwidthEstimate: 25000000,
+      switchInterval: 2,
+      bandwidthUpgradeTarget: 0.8,
+      bandwidthDowngradeTarget: 0.6
+    },
+    streaming: {
+      rebufferingGoal: 2,
+      bufferingGoal: 10,
+      bufferBehind: 20,
+      retryParameters: { maxAttempts: 5, baseDelay: 500, backoffFactor: 2, timeout: 10000 }
+    }
+  });
+  player.addEventListener('error', (event) => {
+    showPlaybackError('all', event.detail);
+  });
+  player.addEventListener('trackschanged', () => {
+    applyQualityToPlayer(player);
+    updateQualityMenu();
+  });
+  state.player = player;
+  return player;
+}
+
+async function playReplay(ep) {
+  const state = feedState.get('all');
+  if (!state || !state.video || !window.shaka) return;
+  audioBooster.ensureContextRunning();
+
+  const tileStatus = state.tile.querySelector('.tile-state');
+  if (tileStatus) {
+    tileStatus.textContent = 'LOADING';
+    tileStatus.classList.remove('is-live');
+  }
+  state.tile.querySelector('.video-empty').hidden = false;
+
+  try {
+    // iOS/iPadOS -> FairPlay HLS, everything else -> Widevine DASH
+    const kind = isIOSDevice() ? 'fp' : 'wv';
+    const res = await fetch(`/api/replay/session?id=${encodeURIComponent(ep.id)}&kind=${kind}`, { cache: 'no-store' });
+    const sess = await res.json().catch(() => ({}));
+    if (!res.ok || !sess.manifest) {
+      throw new Error(sess.error || `session failed (${res.status})`);
+    }
+
+    const player = await ensureShakaPlayer(state);
+    await player.unload();
+
+    // clearKeys:{} wipes any leftover ClearKey config from live playback —
+    // replay content is real DRM (Widevine/FairPlay) via license proxy.
+    const drm = { servers: {}, clearKeys: {} };
+    if (kind === 'fp') {
+      drm.servers['com.apple.fps'] = sess.license;
+      drm.advanced = { 'com.apple.fps.serverCertificateUri': 'https://mcnassets.akamaized.net/Test/fairplay.cer' };
+    } else {
+      drm.servers['com.widevine.alpha'] = sess.license;
+    }
+    player.configure({ drm });
+    player.__replay = true;
+
+    state.replay = ep;
+    state.active = true;
+    state.userPaused = false;
+    state.appliedQuality = null;
+    state.video.controls = false;
+    state.video.muted = true;
+
+    await player.load(new URL(sess.manifest, window.location.origin).href);
+
+    state.tile.querySelector('.video-empty').hidden = true;
+    if (tileStatus) {
+      tileStatus.textContent = 'REPLAY';
+      tileStatus.classList.remove('is-live');
+    }
+    updateReplayUI(true, ep);
+    applyQualityToPlayer(player);
+    updateQualityMenu();
+
+    await state.video.play().catch(() => {
+      // Autoplay blocked — the unmute overlay / play button takes over
+    });
+    audioBooster.syncAllFeeds();
+  } catch (err) {
+    console.error('[replay]', err);
+    showMessage('Could not load this replay. Please try again.');
+    exitReplay(true);
+  }
+}
+window.PBBPlayReplay = playReplay;
+
+async function exitReplay(reloadLive = true) {
+  const state = feedState.get('all');
+  if (state) {
+    state.replay = null;
+    state.userPaused = false;
+    if (state.player) state.player.__replay = false;
+  }
+  updateReplayUI(false);
+  if (reloadLive) {
+    if (state && state.lastLoad) {
+      // Drop the replay DRM config, then rebuild whatever engine the
+      // current live mode uses (clearkey / proxy / mms).
+      if (state.mms) {
+        try { await state.player?.unload?.(); } catch {}
+        state.player = null;
+      } else if (state.player && state.player.configure) {
+        try { state.player.configure({ drm: { servers: {}, clearKeys: {} } }); } catch {}
+      }
+      loadFeed('all', state.lastLoad.manifestUrl, state.lastLoad.drm, true).catch(() => {});
+    } else {
+      loadAllFeeds().catch(() => {});
+    }
+  }
+}
+window.PBBExitReplay = exitReplay;
+
+function updateReplayUI(active, ep) {
+  if (replayDom.liveTagText) {
+    replayDom.liveTagText.textContent = active ? (ep.label || ep.title || 'REPLAY') : 'LIVE STREAM';
+  }
+  if (replayDom.liveBadge) {
+    replayDom.liveBadge.hidden = !active;
+    replayDom.liveBadge.textContent = 'REPLAY';
+  }
+  if (replayDom.backLive) replayDom.backLive.hidden = !active;
+  if (replayDom.seekRow) replayDom.seekRow.hidden = !active;
+  if (replayDom.feedBadge) {
+    replayDom.feedBadge.textContent = active ? 'REPLAY' : 'ON AIR';
+    replayDom.feedBadge.className = 'feed-status-badge ' + (active ? 'badge--hd' : 'badge--on-air');
+  }
+  if (replayDom.windowTitle) {
+    replayDom.windowTitle.textContent = active
+      ? `${ep.title || 'Replay'} — On Demand`
+      : 'PBB Extra — Live';
+  }
+  if (!active && replayDom.seekSlider) {
+    replayDom.seekSlider.value = 0;
+    if (replayDom.seekCur) replayDom.seekCur.textContent = '0:00';
+    if (replayDom.seekDur) replayDom.seekDur.textContent = '0:00';
+  }
+}
+
+if (replayDom.backLive) {
+  replayDom.backLive.addEventListener('click', (e) => {
+    e.stopPropagation();
+    exitReplay(true);
+  });
+}
+
+if (replayDom.seekSlider) {
+  replayDom.seekSlider.addEventListener('input', () => {
+    const state = feedState.get('all');
+    if (!state || !state.replay) return;
+    const duration = state.video.duration;
+    if (Number.isFinite(duration) && duration > 0) {
+      state.video.currentTime = (Number(replayDom.seekSlider.value) / 1000) * duration;
+    }
+  });
+  // Keep drags on the slider — same iOS page-pan fix as the volume slider
+  replayDom.seekSlider.style.touchAction = 'none';
+  replayDom.seekSlider.style.userSelect = 'none';
+}
+
+const replayVideo = document.querySelector('#video-all');
+if (replayVideo) {
+  replayVideo.addEventListener('timeupdate', () => {
+    const state = feedState.get('all');
+    if (!state || !state.replay || !replayDom.seekSlider) return;
+    const duration = replayVideo.duration;
+    if (Number.isFinite(duration) && duration > 0) {
+      replayDom.seekSlider.value = Math.round((replayVideo.currentTime / duration) * 1000);
+      if (replayDom.seekCur) replayDom.seekCur.textContent = fmtReplayTime(replayVideo.currentTime);
+      if (replayDom.seekDur) replayDom.seekDur.textContent = fmtReplayTime(duration);
+    }
+  });
+  replayVideo.addEventListener('ended', () => {
+    const state = feedState.get('all');
+    if (state) state.userPaused = true;
+  });
 }

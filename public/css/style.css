@@ -560,6 +560,94 @@ body {
   display: none;
 }
 
+.pill-live-badge--replay:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(229, 9, 20, 0.16);
+  border: 1px solid rgba(229, 9, 20, 0.5);
+  color: #ff5c6c;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1px;
+}
+
+.pill-btn--backlive {
+  flex: 0 0 auto;
+  border-color: rgba(255, 92, 108, 0.4);
+  color: #ff8f9a;
+  padding: 4px 9px;
+  font-size: 10px;
+}
+
+.pill-btn--backlive:hover {
+  background: rgba(229, 9, 20, 0.18);
+  border-color: rgba(229, 9, 20, 0.6);
+  color: #ffffff;
+}
+
+/* Replay seek row (VOD only — hidden during live) */
+.pill-seek-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 2px 0;
+}
+
+.pill-seek-row[hidden] {
+  display: none;
+}
+
+.pill-time {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.65);
+  min-width: 34px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.pill-seek-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.28);
+  outline: none;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.pill-seek-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ffffff;
+  cursor: pointer;
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.4);
+  transition: transform 120ms ease;
+}
+
+.pill-seek-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.25);
+}
+
+.pill-seek-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: none;
+  cursor: pointer;
+}
+
 /* Pill Bottom Row */
 .pill-bottom-row {
   display: flex;
@@ -1361,6 +1449,14 @@ body {
   .pill-btn--quality {
     min-width: 36px;
     padding: 4px;
+  }
+  .pill-seek-row {
+    gap: 6px;
+    padding-top: 8px;
+  }
+  .pill-time {
+    min-width: 28px;
+    font-size: 9px;
   }
 }
 

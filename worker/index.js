@@ -523,6 +523,8 @@ function rewriteManifest(mpdText, origin) {
 const IW_GQL = 'https://api.iwanttfc.com/consumer/graphql';
 const IW_ENTITLEMENT = 'https://api.iwanttfc.com/entitlement';
 const IW_SHOW_ID = 'c56baf24-4ec7-49bd-94ef-6cf6f6b12d77';
+// Fallback season filter — the live season list is discovered dynamically
+// via the Asset query so new months appear automatically.
 const IW_SHOW_FILTER = { year: 2026, month: 11 };
 const IW_SKUS = ['SVOD033'];
 const IW_IMAGE_BASE = 'https://img.iwanttfc.com';
@@ -545,6 +547,7 @@ const REPLAY_KINDS = {
 
 // `${epId}:${kind}` -> { contentBase, tokenQuery, licenseUrl, fetchedAt, pending }
 const replaySessions = new Map();
+const replayEpisodesCache = { at: 0, data: null };
 const SESSION_TTL_MS = 45_000; // upstream tokens live ~60s — refresh early
 
 async function iwGraphql(query, variables) {
@@ -559,24 +562,61 @@ async function iwGraphql(query, variables) {
   return json.data;
 }
 
+// Discover the show's seasons (each carries the tvShowEpisodes filter for
+// its month) so newly added months show up without a code change.
+async function getReplaySeasonFilters() {
+  try {
+    const data = await iwGraphql(
+      `query Asset($assetId: ID, $skus: [String!], $experiments: [String!]) {
+        asset(id: $assetId, skus: $skus, experiments: $experiments) {
+          seasons { id title count filter { year month seasonId } }
+        }
+      }`,
+      { assetId: IW_SHOW_ID, skus: IW_SKUS });
+    const seasons = (data.asset && data.asset.seasons) || [];
+    const filters = seasons
+      .map((s) => s.filter)
+      .filter((f) => f && Number.isFinite(f.year) && Number.isFinite(f.month));
+    if (filters.length) return filters;
+  } catch {}
+  return [IW_SHOW_FILTER];
+}
+
 async function getReplayEpisodes() {
-  const data = await iwGraphql(
-    `query TvShowEpisodes($tvShowEpisodesId: ID, $filters: TvShowEpisodesFilterInput, $skus: [String!]) {
-      tvShowEpisodes(id: $tvShowEpisodesId, filters: $filters, skus: $skus) {
-        items { id title subHeader isPlayable durationInSeconds imagesV2 { lt } }
-        totalItems
-      }
-    }`,
-    { tvShowEpisodesId: IW_SHOW_ID, filters: IW_SHOW_FILTER, skus: IW_SKUS });
-  const items = data.tvShowEpisodes.items || [];
-  return items.map((it) => ({
-    id: it.id,
-    title: it.title,
-    label: it.subHeader || it.title,
-    duration: it.durationInSeconds || 0,
-    playable: !!it.isPlayable,
-    image: it.imagesV2 && it.imagesV2.lt ? IW_IMAGE_BASE + it.imagesV2.lt : '',
-  }));
+  const filters = await getReplaySeasonFilters();
+  const seen = new Set();
+  const episodes = [];
+  for (const filter of filters) {
+    const data = await iwGraphql(
+      `query TvShowEpisodes($tvShowEpisodesId: ID, $filters: TvShowEpisodesFilterInput, $skus: [String!]) {
+        tvShowEpisodes(id: $tvShowEpisodesId, filters: $filters, skus: $skus) {
+          items { id title subHeader isPlayable durationInSeconds imagesV2 { lt } }
+          totalItems
+        }
+      }`,
+      // pageSize lifts the default 10-item cap so every episode is returned
+      { tvShowEpisodesId: IW_SHOW_ID, filters: { ...filter, pageSize: 50 }, skus: IW_SKUS });
+    for (const it of (data.tvShowEpisodes && data.tvShowEpisodes.items) || []) {
+      if (seen.has(it.id)) continue;
+      seen.add(it.id);
+      episodes.push({
+        id: it.id,
+        title: it.title,
+        label: it.subHeader || it.title,
+        duration: it.durationInSeconds || 0,
+        playable: !!it.isPlayable,
+        image: it.imagesV2 && it.imagesV2.lt ? IW_IMAGE_BASE + it.imagesV2.lt : '',
+      });
+    }
+  }
+  // Sort by episode number extracted from the title ("Episode 4 - Part 1"),
+  // falling back to the date label — keeps multi-season order stable.
+  const epNum = (e) => {
+    const m = /(\d+)/.exec(e.title || '');
+    return m ? parseInt(m[1], 10) : 0;
+  };
+  episodes.sort((a, b) => (epNum(a) - epNum(b)) || String(a.label).localeCompare(String(b.label)));
+  return episodes;
 }
 
 // iWantTFC's entitlement API (EPS) blocks Cloudflare Worker egress IPs
@@ -824,9 +864,14 @@ export default {
     // --- Replay episode list ---
     if (path === '/api/replays') {
       try {
-        const episodes = await getReplayEpisodes();
-        return Response.json({ episodes }, {
-          headers: { 'Cache-Control': 'public, max-age=120', ...corsHeaders() },
+        // Short isolate-level cache so a burst of viewers doesn't hammer the
+        // GraphQL API; browsers always refetch (no-store) for freshness.
+        const now = Date.now();
+        if (!replayEpisodesCache.data || now - replayEpisodesCache.at > 30_000) {
+          replayEpisodesCache = { at: now, data: await getReplayEpisodes() };
+        }
+        return Response.json({ episodes: replayEpisodesCache.data }, {
+          headers: { 'Cache-Control': 'no-store', ...corsHeaders() },
         });
       } catch (e) {
         return Response.json({ error: 'replays unavailable: ' + e.message }, { status: 502, headers: corsHeaders() });
