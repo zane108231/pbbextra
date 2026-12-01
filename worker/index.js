@@ -868,7 +868,8 @@ export default {
         // GraphQL API; browsers always refetch (no-store) for freshness.
         const now = Date.now();
         if (!replayEpisodesCache.data || now - replayEpisodesCache.at > 30_000) {
-          replayEpisodesCache = { at: now, data: await getReplayEpisodes() };
+          replayEpisodesCache.at = now;
+          replayEpisodesCache.data = await getReplayEpisodes();
         }
         return Response.json({ episodes: replayEpisodesCache.data }, {
           headers: { 'Cache-Control': 'no-store', ...corsHeaders() },
