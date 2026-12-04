@@ -522,10 +522,24 @@ function rewriteManifest(mpdText, origin) {
 
 const IW_GQL = 'https://api.iwanttfc.com/consumer/graphql';
 const IW_ENTITLEMENT = 'https://api.iwanttfc.com/entitlement';
-const IW_SHOW_ID = 'c56baf24-4ec7-49bd-94ef-6cf6f6b12d77';
-// Fallback season filter — the live season list is discovered dynamically
-// via the Asset query so new months appear automatically.
-const IW_SHOW_FILTER = { year: 2026, month: 11 };
+// On-demand shows on iWantTFC. `fallbackFilters` are only used if the
+// Asset season query fails — normally seasons are discovered live.
+const REPLAY_SHOWS = {
+  extra: {
+    id: 'c56baf24-4ec7-49bd-94ef-6cf6f6b12d77',
+    name: 'PBB Collab 3.0 Extra',
+    fallbackFilters: [{ year: 2026, month: 11 }],
+  },
+  collab: {
+    id: '8a907b8a-8da6-47fe-b5ba-bfdcd403cd54',
+    name: 'PBB Collab 3.0',
+    fallbackFilters: [
+      { year: 2026, month: 10 },
+      { year: 2026, month: 11 },
+      { year: 2026, month: 12 },
+    ],
+  },
+};
 const IW_SKUS = ['SVOD033'];
 const IW_IMAGE_BASE = 'https://img.iwanttfc.com';
 
@@ -547,7 +561,8 @@ const REPLAY_KINDS = {
 
 // `${epId}:${kind}` -> { contentBase, tokenQuery, licenseUrl, fetchedAt, pending }
 const replaySessions = new Map();
-const replayEpisodesCache = { at: 0, data: null };
+// showKey -> { at, data } — short isolate-level cache per show
+const replayEpisodesCache = new Map();
 const SESSION_TTL_MS = 45_000; // upstream tokens live ~60s — refresh early
 
 async function iwGraphql(query, variables) {
@@ -562,9 +577,9 @@ async function iwGraphql(query, variables) {
   return json.data;
 }
 
-// Discover the show's seasons (each carries the tvShowEpisodes filter for
+// Discover a show's seasons (each carries the tvShowEpisodes filter for
 // its month) so newly added months show up without a code change.
-async function getReplaySeasonFilters() {
+async function getReplaySeasonFilters(show) {
   try {
     const data = await iwGraphql(
       `query Asset($assetId: ID, $skus: [String!], $experiments: [String!]) {
@@ -572,18 +587,19 @@ async function getReplaySeasonFilters() {
           seasons { id title count filter { year month seasonId } }
         }
       }`,
-      { assetId: IW_SHOW_ID, skus: IW_SKUS });
+      { assetId: show.id, skus: IW_SKUS });
     const seasons = (data.asset && data.asset.seasons) || [];
     const filters = seasons
       .map((s) => s.filter)
       .filter((f) => f && Number.isFinite(f.year) && Number.isFinite(f.month));
     if (filters.length) return filters;
   } catch {}
-  return [IW_SHOW_FILTER];
+  return show.fallbackFilters;
 }
 
-async function getReplayEpisodes() {
-  const filters = await getReplaySeasonFilters();
+async function getReplayEpisodes(showKey) {
+  const show = REPLAY_SHOWS[showKey] || REPLAY_SHOWS.extra;
+  const filters = await getReplaySeasonFilters(show);
   const seen = new Set();
   const episodes = [];
   for (const filter of filters) {
@@ -595,7 +611,7 @@ async function getReplayEpisodes() {
         }
       }`,
       // pageSize lifts the default 10-item cap so every episode is returned
-      { tvShowEpisodesId: IW_SHOW_ID, filters: { ...filter, pageSize: 50 }, skus: IW_SKUS });
+      { tvShowEpisodesId: show.id, filters: { ...filter, pageSize: 50 }, skus: IW_SKUS });
     for (const it of (data.tvShowEpisodes && data.tvShowEpisodes.items) || []) {
       if (seen.has(it.id)) continue;
       seen.add(it.id);
@@ -606,6 +622,7 @@ async function getReplayEpisodes() {
         duration: it.durationInSeconds || 0,
         playable: !!it.isPlayable,
         image: it.imagesV2 && it.imagesV2.lt ? IW_IMAGE_BASE + it.imagesV2.lt : '',
+        show: show.name,
       });
     }
   }
@@ -861,17 +878,19 @@ export default {
       }
     }
 
-    // --- Replay episode list ---
+    // --- Replay episode list (?show=extra|collab, default extra) ---
     if (path === '/api/replays') {
       try {
+        const showKey = REPLAY_SHOWS[url.searchParams.get('show')] ? url.searchParams.get('show') : 'extra';
         // Short isolate-level cache so a burst of viewers doesn't hammer the
         // GraphQL API; browsers always refetch (no-store) for freshness.
         const now = Date.now();
-        if (!replayEpisodesCache.data || now - replayEpisodesCache.at > 30_000) {
-          replayEpisodesCache.at = now;
-          replayEpisodesCache.data = await getReplayEpisodes();
+        let cached = replayEpisodesCache.get(showKey);
+        if (!cached || now - cached.at > 30_000) {
+          cached = { at: now, data: await getReplayEpisodes(showKey) };
+          replayEpisodesCache.set(showKey, cached);
         }
-        return Response.json({ episodes: replayEpisodesCache.data }, {
+        return Response.json({ episodes: cached.data, show: showKey }, {
           headers: { 'Cache-Control': 'no-store', ...corsHeaders() },
         });
       } catch (e) {

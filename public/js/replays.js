@@ -1,14 +1,16 @@
-/* PBB Collab 3.0 Extra On-Demand — replay episode list.
+/* PBB On-Demand replays — episode lists for each iWantTFC show.
    Playback runs through the main player + floating controls
-   (window.PBBPlayReplay in app.js). The list refreshes
-   periodically so newly uploaded episodes appear automatically. */
+   (window.PBBPlayReplay in app.js). Lists refresh periodically
+   so newly uploaded episodes appear automatically. */
 (function () {
   'use strict';
 
-  const state = { episodes: [] };
+  const SHOWS = [
+    { key: 'extra', listId: 'replay-list' },
+    { key: 'collab', listId: 'replay-list-collab' },
+  ];
 
-  const listEl = document.getElementById('replay-list');
-  if (!listEl) return;
+  const state = {}; // showKey -> { episodes: [] }
 
   function fmtDuration(sec) {
     sec = Math.max(0, Math.round(sec || 0));
@@ -26,12 +28,13 @@
     }[c]));
   }
 
-  function render() {
-    if (!state.episodes.length) {
+  function renderGroup(showKey, listEl) {
+    const episodes = (state[showKey] && state[showKey].episodes) || [];
+    if (!episodes.length) {
       listEl.innerHTML = '<p class="replay-empty">No episodes available right now.</p>';
       return;
     }
-    listEl.innerHTML = state.episodes.map((ep, i) => `
+    listEl.innerHTML = episodes.map((ep, i) => `
       <button class="replay-card" type="button" data-ep="${ep.id}" ${ep.playable ? '' : 'disabled'}>
         <div class="replay-thumb">
           ${ep.image ? `<img src="${ep.image}" alt="" loading="lazy" onerror="this.remove()">` : ''}
@@ -49,31 +52,35 @@
 
     listEl.querySelectorAll('.replay-card').forEach((card) => {
       card.addEventListener('click', () => {
-        const ep = state.episodes.find((e) => e.id === card.dataset.ep);
+        const ep = episodes.find((e) => e.id === card.dataset.ep);
         if (ep && window.PBBPlayReplay) window.PBBPlayReplay(ep);
       });
     });
   }
 
-  function load() {
-    fetch('/api/replays', { cache: 'no-store' })
+  function loadShow(show) {
+    const listEl = document.getElementById(show.listId);
+    if (!listEl) return;
+    fetch(`/api/replays?show=${show.key}`, { cache: 'no-store' })
       .then((r) => r.json())
       .then((d) => {
         const eps = d.episodes || [];
+        const prev = state[show.key] && state[show.key].episodes;
         // Only re-render when the list actually changed
-        if (JSON.stringify(eps) !== JSON.stringify(state.episodes)) {
-          state.episodes = eps;
-          render();
+        if (!prev || JSON.stringify(eps) !== JSON.stringify(prev)) {
+          state[show.key] = { episodes: eps };
+          renderGroup(show.key, listEl);
         }
       })
       .catch(() => {
-        if (!state.episodes.length) {
+        const cur = state[show.key] && state[show.key].episodes;
+        if (!cur || !cur.length) {
           listEl.innerHTML = '<p class="replay-empty">Replays are unavailable right now.</p>';
         }
       });
   }
 
-  load();
-  // Poll for newly uploaded episodes — iWant adds a new one roughly daily
-  setInterval(load, 60_000);
+  SHOWS.forEach(loadShow);
+  // Poll for newly uploaded episodes — iWant adds new ones regularly
+  setInterval(() => SHOWS.forEach(loadShow), 60_000);
 })();

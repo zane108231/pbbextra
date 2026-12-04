@@ -1719,7 +1719,7 @@ function updateReplayUI(active, ep) {
   }
   if (replayDom.windowTitle) {
     replayDom.windowTitle.textContent = active
-      ? `${ep.title || 'Replay'} — On Demand`
+      ? `${ep.title || 'Replay'} — ${ep.show || 'On Demand'}`
       : 'PBB Extra — Live';
   }
   if (!active && replayDom.seekSlider) {

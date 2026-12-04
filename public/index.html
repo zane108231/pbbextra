@@ -9,13 +9,13 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/css/style.css?v=4">
+    <link rel="stylesheet" href="/css/style.css?v=5">
     <script defer src="/vendor/shaka-player/shaka-player.compiled.js"></script>
     <script defer src="/js/protect.js?v=4"></script>
     <script defer src="/js/site-key.js?v=3"></script>
     <script defer src="/js/ios-player.js?v=4"></script>
-    <script defer src="/js/app.js?v=11"></script>
-    <script defer src="/js/replays.js?v=2"></script>
+    <script defer src="/js/app.js?v=12"></script>
+    <script defer src="/js/replays.js?v=3"></script>
     <script defer src="/js/viewer-count.js"></script>
     <script defer src="/js/chat.js?v=2"></script>
   </head>
@@ -206,11 +206,20 @@
           <section class="replays-pane" id="replays-pane" aria-labelledby="replays-title">
             <header class="replays-header">
               <span class="sidebar-eyebrow" id="replays-title">ON DEMAND</span>
-              <span class="replays-tag">PBB COLLAB 3.0</span>
+              <span class="replays-tag">iWANTTFC</span>
             </header>
-            <p class="replays-hint">Watch last night's episodes anytime</p>
-            <div class="replay-list" id="replay-list" role="list" aria-label="Replay episodes">
-              <p class="replay-empty">Loading episodes...</p>
+            <p class="replays-hint">Watch past episodes anytime</p>
+            <div class="replay-group">
+              <span class="replay-group-label">EXTRA ON-DEMAND</span>
+              <div class="replay-list" id="replay-list" role="list" aria-label="Extra on-demand episodes">
+                <p class="replay-empty">Loading episodes...</p>
+              </div>
+            </div>
+            <div class="replay-group">
+              <span class="replay-group-label">COLLAB 3.0</span>
+              <div class="replay-list" id="replay-list-collab" role="list" aria-label="PBB Collab 3.0 episodes">
+                <p class="replay-empty">Loading episodes...</p>
+              </div>
             </div>
           </section>
 
